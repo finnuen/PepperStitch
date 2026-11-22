@@ -1,3 +1,7 @@
+Direct download latest
+
+Windows 10/11  :  https://github.com/finnuen/PepperStitch/releases/latest/download/PepperStitch.exe
+
 # PepperStitch
 
 **PepperStitch is a Windows app that stitches photos into one wide or tall
