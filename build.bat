@@ -6,7 +6,7 @@ rem  Uses MSVC when a Visual Studio C++ toolchain is present and falls back to
 rem  MinGW-w64 otherwise.  The finished application is copied to dist\.
 rem
 rem  Usage:
-rem    build.bat                     release build; bumps PATCH if sources changed
+rem    build.bat                     release build; bumps the last digit if sources changed
 rem    build.bat --same              release build at the current version
 rem    build.bat --version <x.y.z>   set the version, then build
 rem    build.bat --debug             debug build (never bumps the version)
@@ -98,11 +98,12 @@ goto build
 rem ---------------------------------------------------------------------------
 rem  The version bumps itself
 rem
-rem  A release build of changed sources moves PATCH on, so nobody has to
+rem  A release build of changed sources moves the last digit on, so nobody has to
 rem  remember an edit before building.  --same rebuilds the current version and
 rem  --version sets it outright; a debug build never bumps.  The number lives in
 rem  project(...) in CMakeLists.txt, which is where CMake reads it for the file
-rem  name, the version resource and the header main.cpp includes.
+rem  name, the version resource and the header main.cpp includes.  The version
+rem  carries two digits, so the last digit is the second one.
 rem ---------------------------------------------------------------------------
 if "%BUILD_TYPE%"=="Debug" set "VERSION_MODE=same"
 if not defined VERSION_MODE set "VERSION_MODE=auto"

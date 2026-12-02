@@ -183,7 +183,7 @@ build.bat --clean             delete the build tree first
 
 The result is `dist\PepperStitch_v<version>.exe`, a single file of about 800 kB. The
 version number lives in `project(PepperStitch VERSION ...)` in `CMakeLists.txt`,
-and `build.bat` moves the patch on by itself when a file under `src/` or
+and `build.bat` moves the last digit on by itself when a file under `src/` or
 `assets/` has changed since the last build, so a build cannot quietly carry a
 number that is already published. `--same` rebuilds without bumping;
 `--version` sets it outright, which is how a minor or major release is made.
