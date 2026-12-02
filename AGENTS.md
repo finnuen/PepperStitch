@@ -242,9 +242,10 @@ same way a move freezes it. The moving edge snaps through `snapEdge()`, unless
 <kbd>Shift</kbd> is held. `snapEdge()` is `snapItem()`'s candidate set applied
 one edge at a time: a neighbour's two
 edges and the two positions that leave `border + spacing`. Because the anchor
-does not move, a snap changes the size rather than the placement. `handleAt()`
-belongs to the crop frame, whose handles are drawn and stay at the eight points;
-`resizeHandleAt()` is the picture's. A drag anywhere else still moves.
+does not move, a snap changes the size rather than the placement. The crop frame
+asks `resizeHandleAt()` the same question, so a side is grabbed anywhere along
+it there too; the squares it draws stay at the eight points as landmarks, and a
+drag inside the frame still moves it.
 
 The six align buttons under the preset (`alignAll`) are an action on the
 composition, like a preset: top, middle and bottom move every picture to the
@@ -339,13 +340,13 @@ rather than inheriting a shape.
 
 A first drag inside a frame that still covers the whole picture draws a new
 rectangle (`cropCoversWholePicture()`); once the frame is smaller, a drag inside
-moves it, and the eight handles resize it. Applying (`applyCrop`) writes
-`item.crop` — the picture now has the crop's own shape — and gives the item the
-frame's size and position so nothing on the canvas moves. `scale` is recomputed
-from the new natural size, so a later rotation or arrangement keeps the displayed
-size. Enter keeps the crop, Escape drops it, and the floating `.crop-bar` carries
-the same two answers where the frame is; Enter inside the ratio field only leaves
-the field.
+moves it, and dragging a side or a corner resizes it. Applying (`applyCrop`)
+writes `item.crop` — the picture now has the crop's own shape — and gives the
+item the frame's size and position so nothing on the canvas moves. `scale` is
+recomputed from the new natural size, so a later rotation or arrangement keeps
+the displayed size. Enter keeps the crop, Escape drops it, and the floating
+`.crop-bar` carries the same two answers where the frame is; Enter inside the
+ratio field only leaves the field.
 
 **Uncrop** (`uncropItem`) gives the whole picture back and leaves the cropped
 part exactly where it was in the composition: it keeps its place and its size,
@@ -421,7 +422,7 @@ from.
 | keyboard | arrow | nudge the selected picture 1 px; <kbd>Shift</kbd> makes it 10 px |
 | keyboard | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | the same, or <kbd>Ctrl</kbd>+<kbd>Y</kbd> for redo |
 | crop frame | drag inside | draw a new frame, or move it once it is smaller |
-| crop frame | drag a handle | resize that edge or corner, holding the ratio |
+| crop frame | drag a side or corner | resize that side or corner, holding the ratio |
 | crop frame | <kbd>Shift</kbd> + drag | the same, locked to 1:1 |
 | crop bar | ratio field | type `16:9` to reshape the frame; × frees it |
 | page | drop files | rail → library only, stage → library and canvas |

@@ -1238,35 +1238,26 @@ function cropCoversWholePicture() {
   return !!rect && rect.x <= 0.001 && rect.y <= 0.001 && rect.w >= 0.999 && rect.h >= 0.999;
 }
 
-// The handle nearest a point, if the point is within `tolerance` of it.  The
-// crop frame and the selected picture's resize handles share it: both are eight
-// squares on the corners and edge midpoints of a rectangle.
-function handleAt(rect, x, y, tolerance) {
-  for (const handle of HANDLES) {
-    const hx = handle.includes('w') ? rect.x
-      : handle.includes('e') ? rect.x + rect.w
-        : rect.x + rect.w / 2;
-    const hy = handle.includes('n') ? rect.y
-      : handle.includes('s') ? rect.y + rect.h
-        : rect.y + rect.h / 2;
-    if (Math.abs(x - hx) <= tolerance && Math.abs(y - hy) <= tolerance) return handle;
-  }
-  return null;
-}
-
-// The selected picture has no handles to aim at, so the whole side sizes it,
-// not just the midpoint the squares used to sit on.  Corners keep their own
-// zones, the interior is still the move zone, and the two axes are measured
+// Which handle a point is on.  The whole of each side sizes the rectangle, not
+// just the midpoint of the drawn square, so a picture or a crop frame can be
+// grabbed wherever the pointer lands along an edge.  Corners keep their own
+// zones, the interior stays the move zone, and the two axes are measured
 // separately so a point diagonally off a corner is still that corner.
 function resizeHandleAt(rect, x, y, tolerance) {
   if (x < rect.x - tolerance || x > rect.x + rect.w + tolerance) return null;
   if (y < rect.y - tolerance || y > rect.y + rect.h + tolerance) return null;
 
-  const horizontal = Math.abs(x - rect.x) <= tolerance ? 'w'
-    : Math.abs(x - (rect.x + rect.w)) <= tolerance ? 'e'
+  // A rectangle narrower than two reaches would be nothing but handles, with no
+  // interior left to drag it by.  So each axis caps its band at a third of the
+  // rectangle: only a frame small enough to lose its middle is affected.
+  const reachX = Math.min(tolerance, rect.w / 3);
+  const reachY = Math.min(tolerance, rect.h / 3);
+
+  const horizontal = Math.abs(x - rect.x) <= reachX ? 'w'
+    : Math.abs(x - (rect.x + rect.w)) <= reachX ? 'e'
       : null;
-  const vertical = Math.abs(y - rect.y) <= tolerance ? 'n'
-    : Math.abs(y - (rect.y + rect.h)) <= tolerance ? 's'
+  const vertical = Math.abs(y - rect.y) <= reachY ? 'n'
+    : Math.abs(y - (rect.y + rect.h)) <= reachY ? 's'
       : null;
 
   if (horizontal && vertical) return vertical + horizontal;
@@ -1553,7 +1544,7 @@ function cropPointerDown(event) {
   const wholePicture = cropCoversWholePicture();
 
   event.preventDefault();
-  const handle = handleAt(rect, point.x, point.y, tolerance);
+  const handle = resizeHandleAt(rect, point.x, point.y, tolerance);
   if (handle) {
     cropDrag = { mode: handle, startX: point.x, startY: point.y, base: rect, visible };
   } else if (!wholePicture && insideRect(rect, point.x, point.y)) {
@@ -1628,7 +1619,7 @@ function cropCursor(clientX, clientY) {
 
   const visible = pictureRect(cell);
   const rect = cropDisplayRect(visible, cropEdit.rect);
-  const handle = handleAt(rect, point.x, point.y,
+  const handle = resizeHandleAt(rect, point.x, point.y,
     CROP_HANDLE_SCREEN_PX / (point.scale || 1));
   if (handle === 'nw' || handle === 'se') return 'nwse-resize';
   if (handle === 'ne' || handle === 'sw') return 'nesw-resize';
