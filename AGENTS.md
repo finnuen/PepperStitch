@@ -405,6 +405,13 @@ take the backdrop colour. MediaRecorder records in realtime, and the container
 is whatever the engine can encode: WebM (VP9/Opus) always, MP4 (H.264/AAC) where
 it is supported, with the option disabled where it is not.
 
+Choosing a video format opens `#videoOptions`, a plain overlay (Done, the
+backdrop or <kbd>Esc</kbd> closes it) whose two checkboxes are ordinary
+`[data-key]` controls, saved with the settings: `keepAudio` leaves the audio
+track out of both export paths, and `useShortest` trims the export to the
+shortest clip - only when every clip's length is known, because an unknown
+length would otherwise trim to nothing; otherwise the longest one decides.
+
 A WebM export does not record at all when the clips can be demuxed and decoded:
 `assets/video.js` encodes it off the clock. `demuxMp4()` reads an MP4 track's
 sample tables and `avcC`, `demuxWebm()` walks EBML, one `VideoDecoder` per video
@@ -417,6 +424,11 @@ has no MP4 muxer, and `exportWebmFast()` declines (returns false) before doing
 any work when a clip cannot be demuxed or decoded, so the recording still
 handles it. The demuxers are plain functions over bytes, so they can be run in
 Node against a real file when something needs checking.
+
+Every await in the fast path that depends on the media pipeline is bounded by
+`withTimeout()` or a stall deadline, so a decoder or encoder that stops
+answering fails with a named error instead of leaving the export waiting for
+ever.
 
 ## Undo and redo
 

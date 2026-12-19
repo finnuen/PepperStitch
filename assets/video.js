@@ -664,10 +664,20 @@ function feedClip(state, track) {
 }
 
 // Decodes until the queue holds a frame after `time` (microseconds), so the
-// frame on show at `time` is known to be the latest one before it.
+// frame on show at `time` is known to be the latest one before it.  A decoder
+// that stops producing frames would otherwise be waited on for ever: the
+// deadline resets whenever a frame arrives, so only silence trips it.
 async function decodeUpTo(state, track, time) {
+  let lastProgress = performance.now();
+  let seen = state.frames.length;
   for (;;) {
     if (state.error) throw state.error;
+    if (state.frames.length !== seen) {
+      seen = state.frames.length;
+      lastProgress = performance.now();
+    }
+    if (performance.now() - lastProgress > 20000) throw new Error('a video stopped decoding');
+
     const last = state.frames[state.frames.length - 1];
     if (last && last.timestamp > time) return;
     if (state.ended) return;
@@ -749,7 +759,13 @@ async function exportWebmFast(layout) {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 
-    const duration = Math.max(...clips.map((clip) => clip.track.duration || 0));
+    const durations = clips.map((clip) => clip.track.duration || 0);
+    // "Use shortest video" trims the export to the shortest clip, when every
+    // clip's length is known; otherwise the longest one decides.
+    const allKnown = durations.length > 0 && durations.every((value) => value > 0);
+    const duration = state.useShortest && allKnown
+      ? Math.min(...durations)
+      : Math.max(...durations);
     const totalFrames = Math.max(1, Math.ceil(duration * FAST_FPS));
 
     for (const cell of layout.cells) {
@@ -814,12 +830,13 @@ async function exportWebmFast(layout) {
     // an OfflineAudioContext mixes them, and Opus encodes the mix.
     const sampleRate = 48000;
     const audioFrames = Math.ceil(duration * sampleRate);
-    if (audioFrames > 0) {
+    if (state.keepAudio && audioFrames > 0) {
       const offline = new OfflineAudioContext(2, audioFrames, sampleRate);
       let anySound = false;
       for (const clip of clips) {
         try {
-          const buffer = await offline.decodeAudioData(await clip.cell.source.blob.arrayBuffer());
+          const bytes = await clip.cell.source.blob.arrayBuffer();
+          const buffer = await withTimeout(offline.decodeAudioData(bytes), 30000, 'the sound could not be read');
           const node = offline.createBufferSource();
           node.buffer = buffer;
           node.connect(offline.destination);

@@ -334,6 +334,23 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
+  <div class="modal" id="videoOptions" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="videoOptionsTitle">
+      <h2 class="modal-title" id="videoOptionsTitle">Video export</h2>
+      <label class="check-row">
+        <input type="checkbox" id="keepAudio" data-key="keepAudio">
+        <span>Keep audio</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="useShortest" data-key="useShortest">
+        <span>Use shortest video</span>
+      </label>
+      <div class="modal-actions">
+        <button class="btn primary" id="videoOptionsDone">Done</button>
+      </div>
+    </div>
+  </div>
+
 <script src="app.js"></script>
 <script src="video.js"></script>
 </body>

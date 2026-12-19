@@ -86,6 +86,8 @@ const DEFAULTS = {
   backdrop: '#ffffff',
   format: 'png',
   quality: 0.92,
+  keepAudio: true,
+  useShortest: false,
   theme: 'dark',
   railWidth: 194,
   exportCount: 1,
@@ -187,6 +189,8 @@ const els = {
   alignMiddle: $('alignMiddle'),
   alignBottom: $('alignBottom'),
   cropBar: $('cropBar'),
+  videoOptions: $('videoOptions'),
+  videoOptionsDone: $('videoOptionsDone'),
   cropRatio: $('cropRatio'),
   cropRatioClear: $('cropRatioClear'),
   cropApply: $('cropApply'),
@@ -3364,6 +3368,17 @@ function updateDependentLabels() {
     : 'Every picture keeps its own pixel size.';
 }
 
+// The two choices a video export has, shown when a video format is picked and
+// kept in the settings like every other option.
+function openVideoOptions() {
+  els.videoOptions.hidden = false;
+  els.videoOptionsDone.focus();
+}
+
+function closeVideoOptions() {
+  els.videoOptions.hidden = true;
+}
+
 function bindControls() {
   for (const element of document.querySelectorAll('[data-key]')) {
     const key = element.dataset.key;
@@ -3436,6 +3451,14 @@ function bindControls() {
   els.format.addEventListener('change', () => {
     setValue('format', els.format.value);
     updateDependentLabels();
+    // A video format has two choices of its own, asked before anything is
+    // exported rather than after a long encode.
+    if (isVideoFormat(els.format.value)) openVideoOptions();
+  });
+
+  els.videoOptionsDone.addEventListener('click', closeVideoOptions);
+  els.videoOptions.addEventListener('pointerdown', (event) => {
+    if (event.target === els.videoOptions) closeVideoOptions();
   });
 
   els.quality.addEventListener('input', () => {
@@ -3546,6 +3569,16 @@ function bindControls() {
   // Keyboard
   window.addEventListener('keydown', (event) => {
     const ctrl = event.ctrlKey || event.metaKey;
+
+    // The video options stand in front of the page: Escape closes them and
+    // nothing else reaches the canvas while they are up.
+    if (!els.videoOptions.hidden) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeVideoOptions();
+      }
+      return;
+    }
 
     // A crop frame keeps or drops the crop, wherever the focus happens to be -
     // except in the ratio field, where Enter is just "done typing".
@@ -3955,13 +3988,16 @@ async function exportVideo(layout) {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 
-    // Without an audio device the recording is simply silent.
+    // Without an audio device, or with audio switched off, the recording is
+    // simply silent.
     let destination = null;
-    try {
-      audio = new AudioContext();
-      destination = audio.createMediaStreamDestination();
-    } catch {
-      audio = null;
+    if (state.keepAudio) {
+      try {
+        audio = new AudioContext();
+        destination = audio.createMediaStreamDestination();
+      } catch {
+        audio = null;
+      }
     }
 
     // One drawable per placed picture for the whole recording: the videos keep
@@ -4011,7 +4047,10 @@ async function exportVideo(layout) {
 
     const startedAt = performance.now();
     const lengths = players.map((player) => (Number.isFinite(player.video.duration) ? player.video.duration : 0));
-    const total = Math.max(...lengths);
+    // "Use shortest video" trims the recording to the shortest clip, when every
+    // clip's length is known; otherwise the longest one decides, as before.
+    const allKnown = lengths.length > 0 && lengths.every((length) => length > 0);
+    const total = state.useShortest && allKnown ? Math.min(...lengths) : Math.max(...lengths);
 
     await new Promise((resolve) => {
       const tick = () => {

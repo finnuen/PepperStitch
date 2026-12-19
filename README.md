@@ -94,12 +94,13 @@ editor.
   WebView2 runtime already has, so nothing extra is installed.
 - **Video out.** With MP4 or WebM chosen as the export format, Export writes
   the whole layout while the videos play in their cells: pictures stand still,
-  videos move, and the clips' sound is mixed in (never played aloud). WebM is
-  encoded as fast as the machine allows, off the clock — a ten-second clip takes
-  a few seconds. MP4 is recorded in real time instead, because the app has no
-  MP4 muxer: a minute takes a minute. The output is as long as the longest clip,
-  starts every clip from its beginning, and is opaque, so the gaps take the
-  backdrop colour.
+  videos move, and the clips' sound is mixed in (never played aloud). Choosing a
+  video format opens its two options: **Keep audio**, and **Use shortest video**
+  (otherwise the longest clip sets the length). WebM is encoded as fast as the
+  machine allows, off the clock — a ten-second clip takes a few seconds. MP4 is
+  recorded in real time instead, because the app has no MP4 muxer: a minute
+  takes a minute. The output starts every clip from its beginning and is opaque,
+  so the gaps take the backdrop colour.
 - **Crop to a shape.** Type a ratio — `16:9`, `4:5`, `1:1`, or a single number
   such as `1.5` — into the field on the crop bar and the frame takes that shape;
   the × beside it frees the frame again. Any of `: / * - + '` works between the
