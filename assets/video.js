@@ -301,7 +301,7 @@ function ebmlString(bytes, element) {
   return new TextDecoder().decode(bytes.subarray(element.start, element.end)).replace(/\0+$/, '');
 }
 
-function readSimpleBlock(bytes, block) {
+function readSimpleBlock(bytes, block, keyOverride) {
   const track = ebmlVint(bytes, block.start, block.end);
   if (!track) return null;
   const at = block.start + track.length;
@@ -312,7 +312,7 @@ function readSimpleBlock(bytes, block) {
   return {
     track: track.value,
     relative: raw > 0x7fff ? raw - 0x10000 : raw,
-    key: (flags & 0x80) !== 0,
+    key: keyOverride ?? (flags & 0x80) !== 0,
     data: bytes.subarray(at + 3, block.end),
   };
 }
@@ -372,6 +372,21 @@ function demuxWebm(bytes) {
         else if (child.id === EBML_SIMPLE_BLOCK) {
           const block = readSimpleBlock(bytes, child);
           if (block) blocks.push({ ...block, time: (clusterTime + block.relative) * timestampScale / 1000 });
+        } else if (child.id === 0xa0) {
+          // A BlockGroup carries the same block, but the keyframe flag lives in
+          // the group instead: a block with no ReferenceBlock is a keyframe.
+          // MediaRecorder writes WebM this way, so a PepperStitch export that
+          // is stitched again arrives here.
+          let blockElement = null;
+          let referenced = false;
+          for (const part of ebmlChildren(bytes, child.start, child.end)) {
+            if (part.id === 0xa1) blockElement = part;
+            if (part.id === 0xfb) referenced = true;
+          }
+          if (blockElement) {
+            const block = readSimpleBlock(bytes, blockElement, !referenced);
+            if (block) blocks.push({ ...block, time: (clusterTime + block.relative) * timestampScale / 1000 });
+          }
         }
         inner = child.next;
       }
@@ -599,6 +614,15 @@ function createWebmMuxer(width, height) {
 //  one canvas, encoded, and every frame is closed as soon as it is done with.
 // ---------------------------------------------------------------------------
 
+// A stall in the media pipeline must not leave the export waiting for ever:
+// every await that depends on a decoder or an encoder is bounded.
+function withTimeout(promise, ms, message) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms)),
+  ]);
+}
+
 function startClipDecoder(track) {
   const state = {
     frames: [],
@@ -650,7 +674,7 @@ async function decodeUpTo(state, track, time) {
 
     feedClip(state, track);
     if (state.next >= track.samples.length && state.decoder.decodeQueueSize === 0) {
-      await state.decoder.flush();
+      await withTimeout(state.decoder.flush(), 10000, 'a video stopped decoding');
       state.ended = true;
       continue;
     }
@@ -769,14 +793,21 @@ async function exportWebmFast(layout) {
       const frame = new VideoFrame(canvas, { timestamp: time, duration: Math.round(1e6 / FAST_FPS) });
       encoder.encode(frame, { keyFrame: index % (FAST_FPS * 5) === 0 });
       frame.close();
-      while (encoder.encodeQueueSize > 8) await new Promise((resolve) => setTimeout(resolve, 5));
+
+      let waited = 0;
+      while (encoder.encodeQueueSize > 8) {
+        if (encoderError) throw encoderError;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        waited += 5;
+        if (waited > 30000) throw new Error('the video encoder stopped responding');
+      }
 
       if (index % 5 === 0) {
         setBusyText(`Encoding ${Math.min(100, Math.round((index / totalFrames) * 100))}%...`);
       }
     }
 
-    await encoder.flush();
+    await withTimeout(encoder.flush(), 120000, 'the video encoder stopped responding');
     encoder.close();
 
     // The sound: the browser's own decoders read the clips (decodeAudioData),
@@ -800,7 +831,7 @@ async function exportWebmFast(layout) {
       }
       if (anySound) {
         setBusyText('Encoding the sound...');
-        const mixed = await offline.startRendering();
+        const mixed = await withTimeout(offline.startRendering(), 60000, 'the sound could not be mixed');
         await encodeOpus(mixed, muxer);
       }
     }
@@ -860,9 +891,15 @@ async function encodeOpus(buffer, muxer) {
     });
     encoder.encode(audio);
     audio.close();
-    while (encoder.encodeQueueSize > 8) await new Promise((resolve) => setTimeout(resolve, 5));
+    let waited = 0;
+    while (encoder.encodeQueueSize > 8) {
+      if (encoderError) throw encoderError;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      waited += 5;
+      if (waited > 30000) throw new Error('the sound encoder stopped responding');
+    }
   }
-  await encoder.flush();
+  await withTimeout(encoder.flush(), 60000, 'the sound encoder stopped responding');
   encoder.close();
 }
 
