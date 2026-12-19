@@ -1268,6 +1268,15 @@ function veilFor(item) {
   return 0;
 }
 
+// The size of whatever is drawn into a cell: an ImageBitmap or a canvas has
+// width/height, a VideoFrame (a live frame in the fast video export) reports
+// displayWidth/displayHeight instead.
+function drawableSize(drawable) {
+  return drawable.displayWidth !== undefined
+    ? { width: drawable.displayWidth, height: drawable.displayHeight }
+    : { width: drawable.width, height: drawable.height };
+}
+
 // The picture fills its own cell: a cell is given the picture's shape when it
 // is placed, resized or cropped, so there are no letterbox bars to paint and
 // nothing to crop beyond the picture's own edges.
@@ -1275,14 +1284,15 @@ function drawFitted(ctx, bitmap, cell) {
   const rotation = cell.rot;
   const flipH = cell.flipH;
   const flipV = cell.flipV;
+  const size = drawableSize(bitmap);
 
   // A crop is kept as fractions of the source, so it lands on the preview
   // bitmap and on the full-resolution one alike.
   const crop = cell.crop;
-  const cropX = crop ? crop.x * bitmap.width : 0;
-  const cropY = crop ? crop.y * bitmap.height : 0;
-  const cropWidth = crop ? Math.max(1, crop.w * bitmap.width) : bitmap.width;
-  const cropHeight = crop ? Math.max(1, crop.h * bitmap.height) : bitmap.height;
+  const cropX = crop ? crop.x * size.width : 0;
+  const cropY = crop ? crop.y * size.height : 0;
+  const cropWidth = crop ? Math.max(1, crop.w * size.width) : size.width;
+  const cropHeight = crop ? Math.max(1, crop.h * size.height) : size.height;
 
   const rotated = rotation % 180 !== 0;
   const sourceWidth = rotated ? cropHeight : cropWidth;
@@ -3913,6 +3923,21 @@ async function exportVideo(layout) {
   if (!cells.length) {
     toast('A video export needs a video on the canvas.', 'error');
     return;
+  }
+
+  // WebM can be encoded off the clock when the clips can be demuxed and
+  // decoded: video.js does that, and declines before any work when it cannot.
+  // MP4 stays a realtime recording, because the app has no MP4 muxer.
+  if (format === 'webm' && typeof exportWebmFast === 'function') {
+    let done = false;
+    try {
+      done = await exportWebmFast(layout);
+    } catch (error) {
+      toast(String(error && error.message ? error.message : error), 'error');
+      return;
+    }
+    if (done) return;
+    toast('This clip cannot be encoded off the clock; recording it in realtime instead.', 'info');
   }
 
   setBusy(true, 'Preparing the video...');

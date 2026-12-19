@@ -54,6 +54,7 @@ src/resource.h        resource ids
 assets/index.html     markup and the CSP meta tag
 assets/style.css      dark and light themes, rail/stage/panel layout
 assets/app.js         all layout, painting, export, drag and settings logic
+assets/video.js       demuxers, the WebM muxer and the fast video export
 tools/make-icon.ps1   regenerates src/app.ico and docs/icon.png
 tools/dev-server.ps1  static server for testing assets/ in a browser
 ```
@@ -403,6 +404,19 @@ recording runs as long as the longest one; the output is opaque, so the gaps
 take the backdrop colour. MediaRecorder records in realtime, and the container
 is whatever the engine can encode: WebM (VP9/Opus) always, MP4 (H.264/AAC) where
 it is supported, with the option disabled where it is not.
+
+A WebM export does not record at all when the clips can be demuxed and decoded:
+`assets/video.js` encodes it off the clock. `demuxMp4()` reads an MP4 track's
+sample tables and `avcC`, `demuxWebm()` walks EBML, one `VideoDecoder` per video
+cell runs ahead of the frame being drawn, the composition is painted at
+`FAST_FPS` and encoded with `VideoEncoder`, the sound is mixed by
+`decodeAudioData` and an `OfflineAudioContext` and encoded as Opus, and
+`createWebmMuxer()` writes the container. That is why a 10 s clip exports in
+about 3 s instead of 10. MP4 output stays a realtime recording, because the app
+has no MP4 muxer, and `exportWebmFast()` declines (returns false) before doing
+any work when a clip cannot be demuxed or decoded, so the recording still
+handles it. The demuxers are plain functions over bytes, so they can be run in
+Node against a real file when something needs checking.
 
 ## Undo and redo
 
