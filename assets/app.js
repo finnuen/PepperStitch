@@ -44,6 +44,34 @@ const MIME = {
   webp: 'image/webp',
 };
 
+// The export formats that record the canvas instead of drawing one frame of it.
+// MediaRecorder is the app's only encoder and it lives in the WebView2 runtime,
+// like the decoders, so which container is offered depends on the engine.
+const VIDEO_MIME = {
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+};
+
+// Tried in order; the first one the engine supports is what is recorded.
+const VIDEO_CODECS = {
+  mp4: ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4'],
+  webm: ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'],
+};
+
+function isVideoFormat(format) {
+  return !!VIDEO_MIME[format];
+}
+
+// The MediaRecorder type string for a video format, or null when the engine
+// cannot record it at all.
+function recordingType(format) {
+  if (typeof MediaRecorder === 'undefined') return null;
+  for (const type of VIDEO_CODECS[format] || []) {
+    if (MediaRecorder.isTypeSupported(type)) return type;
+  }
+  return null;
+}
+
 const DEFAULTS = {
   preset: 'horizontal',
   evenSize: true,
@@ -291,7 +319,10 @@ function loadSettings() {
   if (!('borderOn' in saved) && Number(saved.border) > 0) state.borderOn = true;
 
   if (!['horizontal', 'vertical'].includes(state.preset)) state.preset = 'horizontal';
-  if (!MIME[state.format]) state.format = 'png';
+  // A video format is kept only if the engine can record it; otherwise the
+  // export falls back to a still rather than failing at the end of a recording.
+  if (!MIME[state.format] && !isVideoFormat(state.format)) state.format = 'png';
+  if (isVideoFormat(state.format) && !recordingType(state.format)) state.format = 'png';
   if (saved.theme === 'light' || saved.theme === 'dark') state.theme = saved.theme;
 }
 
@@ -3306,10 +3337,18 @@ function updateFieldAvailability() {
 }
 
 function updateDependentLabels() {
-  els.qualityField.hidden = state.format === 'png';
+  // The quality slider is for the still formats; a video has its own bitrate.
+  els.qualityField.hidden = state.format === 'png' || isVideoFormat(state.format);
   els.qualityValue.textContent = String(Math.round(state.quality * 100));
   els.format.value = state.format;
   els.quality.value = String(state.quality);
+
+  // A container the engine cannot record is offered but greyed out, so the
+  // list says what exists rather than quietly missing an entry.
+  for (const option of els.format.options) {
+    if (isVideoFormat(option.value)) option.disabled = !recordingType(option.value);
+  }
+
   els.evenHint.textContent = state.evenSize
     ? 'Scaled to the tallest or widest one.'
     : 'Every picture keeps its own pixel size.';
@@ -3706,6 +3745,13 @@ async function exportImage() {
     return;
   }
 
+  // A video format records the composition while its videos play, instead of
+  // drawing one frame of it.
+  if (isVideoFormat(state.format)) {
+    await exportVideo(layout);
+    return;
+  }
+
   const format = MIME[state.format] ? state.format : 'png';
   const extension = format === 'jpeg' ? 'jpg' : format;
 
@@ -3790,6 +3836,220 @@ async function exportImage() {
   } catch (error) {
     toast(String(error && error.message ? error.message : error), 'error');
   } finally {
+    setBusy(false);
+    updateExportState(layout);
+  }
+}
+
+// A video export records the canvas in real time while the video sources play
+// in their cells: pictures stand still, videos move, and the clips' sound is
+// mixed into the recording rather than played out loud.  MediaRecorder is the
+// app's only encoder, so the length is the real length of the clips and the
+// container is whatever the engine can write.
+function videoBitrate(layout) {
+  // MediaRecorder's default is thin for a big canvas; scale with the pixels,
+  // but stay inside a range an encoder keeps up with.
+  return Math.round(clamp(layout.width * layout.height * 3, 2500000, 25000000));
+}
+
+// One video element, playing, with its sound routed into the recording.
+function openVideoPlayer(blob, context, destination) {
+  const url = URL.createObjectURL(blob);
+  const video = document.createElement('video');
+  video.preload = 'auto';
+  video.playsInline = true;
+  video.src = url;
+
+  return new Promise((resolve, reject) => {
+    video.addEventListener('loadeddata', () => {
+      // drawFitted measures the picture with .width/.height, which on a video
+      // element are the attributes rather than the decoded size.
+      video.width = video.videoWidth;
+      video.height = video.videoHeight;
+      if (context && destination) {
+        try {
+          // Routed to the recording only: the graph has no speaker output, so
+          // an export stays quiet while it captures the sound.
+          context.createMediaElementSource(video).connect(destination);
+        } catch {
+          video.muted = true;
+        }
+      } else {
+        video.muted = true;
+      }
+      resolve({ video, url });
+    }, { once: true });
+    video.addEventListener('error', () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('a video could not be played'));
+    }, { once: true });
+  });
+}
+
+// One frame of the video export: the same painting as the still export, with a
+// live video element where a cell is a video.  The output is opaque, because a
+// video player expects no alpha, so the backdrop fills the gaps.
+function paintVideoFrame(ctx, layout, drawables) {
+  ctx.clearRect(0, 0, layout.width, layout.height);
+  ctx.fillStyle = state.backdrop;
+  ctx.fillRect(0, 0, layout.width, layout.height);
+  paintBackground(ctx, layout, 1, true);
+  for (const cell of layout.cells) {
+    paintRing(ctx, cell, layout.border);
+    const drawable = drawables.get(cell.item.id);
+    if (drawable) paintPicture(ctx, cell, drawable);
+  }
+}
+
+async function exportVideo(layout) {
+  const format = isVideoFormat(state.format) ? state.format : 'webm';
+  const mime = recordingType(format);
+  if (!mime) {
+    toast('This build cannot record video.', 'error');
+    return;
+  }
+
+  const cells = layout.cells.filter((cell) => cell.source && cell.source.video);
+  if (!cells.length) {
+    toast('A video export needs a video on the canvas.', 'error');
+    return;
+  }
+
+  setBusy(true, 'Preparing the video...');
+  els.exportButton.disabled = true;
+
+  const players = [];
+  const bitmaps = [];
+  let audio = null;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = layout.width;
+    canvas.height = layout.height;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    // Without an audio device the recording is simply silent.
+    let destination = null;
+    try {
+      audio = new AudioContext();
+      destination = audio.createMediaStreamDestination();
+    } catch {
+      audio = null;
+    }
+
+    // One drawable per placed picture for the whole recording: the videos keep
+    // playing, and the pictures are decoded once instead of per frame.
+    const drawables = new Map();
+    for (const cell of layout.cells) {
+      if (!cell.source) continue;
+      if (cell.source.video) {
+        const player = await openVideoPlayer(cell.source.blob, audio, destination);
+        players.push(player);
+        drawables.set(cell.item.id, player.video);
+      } else {
+        const bitmap = await fullBitmap(cell.source);
+        bitmaps.push(bitmap);
+        drawables.set(cell.item.id, bitmap);
+      }
+    }
+
+    if (audio) await audio.resume().catch(() => {});
+
+    const stream = canvas.captureStream(30);
+    if (destination) {
+      for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
+    }
+
+    const recorder = new MediaRecorder(stream, {
+      mimeType: mime,
+      videoBitsPerSecond: videoBitrate(layout),
+    });
+    const chunks = [];
+    recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+
+    // One frame before the clips start, so the recording opens on the layout.
+    paintVideoFrame(ctx, layout, drawables);
+    recorder.start();
+    await Promise.all(players.map(async (player) => {
+      try {
+        await player.video.play();
+      } catch {
+        // Sound needed a gesture the engine did not count; the picture still
+        // matters more than the audio.
+        player.video.muted = true;
+        await player.video.play().catch(() => {});
+      }
+    }));
+
+    const startedAt = performance.now();
+    const lengths = players.map((player) => (Number.isFinite(player.video.duration) ? player.video.duration : 0));
+    const total = Math.max(...lengths);
+
+    await new Promise((resolve) => {
+      const tick = () => {
+        paintVideoFrame(ctx, layout, drawables);
+        const elapsed = (performance.now() - startedAt) / 1000;
+        const ended = players.every((player) => player.video.ended);
+        // A player that never started would otherwise record for ever.
+        const stalled = elapsed > 3 && players.every((player) => player.video.paused);
+        const capped = (total > 0 && elapsed > total + 0.5) || elapsed > 600;
+
+        if (ended || stalled || capped) {
+          resolve();
+          return;
+        }
+        setBusyText(total > 0
+          ? `Recording ${Math.min(elapsed, total).toFixed(0)} of ${total.toFixed(1)} s...`
+          : `Recording ${elapsed.toFixed(0)} s...`);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+
+    recorder.stop();
+    await stopped;
+
+    const blob = new Blob(chunks, { type: mime.split(';')[0] });
+    if (!blob.size) throw new Error('the video could not be recorded');
+
+    const extension = format === 'mp4' ? 'mp4' : 'webm';
+    const name = exportFileName(extension);
+
+    if (!host.available) {
+      downloadBlob(blob, name);
+      advanceExportCount();
+      toast(`Exported ${name} (${formatBytes(blob.size)}) to your downloads.`);
+      return;
+    }
+
+    setBusyText('Saving...');
+    const response = await fetch(
+      `https://save.local/save?ext=${encodeURIComponent(extension)}&name=${encodeURIComponent(name)}`,
+      { method: 'POST', body: blob },
+    );
+    const result = await response.json();
+
+    if (result.cancelled) return;
+    if (!result.ok) throw new Error(result.error || 'the file could not be saved');
+
+    advanceExportCount();
+    const savedName = String(result.path).split(/[\\/]/).pop();
+    toast(`Saved ${savedName} \u00b7 ${formatBytes(blob.size)}`, 'info', {
+      label: 'Show in folder',
+      run: () => host.command('/reveal?path=' + encodeURIComponent(result.path)),
+    });
+  } catch (error) {
+    toast(String(error && error.message ? error.message : error), 'error');
+  } finally {
+    for (const player of players) {
+      player.video.pause();
+      URL.revokeObjectURL(player.url);
+    }
+    for (const bitmap of bitmaps) bitmap.close();
+    if (audio) audio.close().catch(() => {});
     setBusy(false);
     updateExportState(layout);
   }

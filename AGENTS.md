@@ -390,6 +390,20 @@ is disabled with a tooltip saying so. Cropping video belongs to a video editor,
 not here. Moving, resizing, rotating, flipping, restacking and stitching are the
 same as for a picture.
 
+The export can be a video too. Choosing MP4 or WebM (`VIDEO_MIME`, filtered by
+`recordingType()` through `MediaRecorder.isTypeSupported`) makes `exportImage()`
+hand over to `exportVideo()`, which records the canvas in real time instead of
+drawing one frame of it: `canvas.captureStream(30)` carries the pictures, an
+`AudioContext` mixes the clips into a `MediaStreamDestination` for the sound,
+and each video cell is a playing `<video>` whose audio is routed to the
+recording rather than the speakers. The pictures are decoded once for the whole
+recording, so every full-resolution bitmap is held at once - that is what keeps
+a still picture steady on every frame. Each clip starts at zero and the
+recording runs as long as the longest one; the output is opaque, so the gaps
+take the backdrop colour. MediaRecorder records in realtime, and the container
+is whatever the engine can encode: WebM (VP9/Opus) always, MP4 (H.264/AAC) where
+it is supported, with the option disabled where it is not.
+
 ## Undo and redo
 
 A step is a snapshot, not a command: `snapshotState()` copies the items, the

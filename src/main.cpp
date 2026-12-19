@@ -732,6 +732,12 @@ void ServeFile(ICoreWebView2WebResourceRequestedEventArgs* args, const std::wstr
     if (extension == L"webp") {
         return L"WebP image\0*.webp\0All files\0*.*\0\0";
     }
+    if (extension == L"webm") {
+        return L"WebM video\0*.webm\0All files\0*.*\0\0";
+    }
+    if (extension == L"mp4") {
+        return L"MP4 video\0*.mp4\0All files\0*.*\0\0";
+    }
     return L"PNG image\0*.png\0All files\0*.*\0\0";
 }
 
