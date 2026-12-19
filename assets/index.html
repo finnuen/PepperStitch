@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' file:; connect-src https://file.local https://save.local https://host.local https://api.github.com; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+      content="default-src 'none'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' file:; connect-src https://file.local https://save.local https://host.local https://api.github.com; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>PepperStitch</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
 <input type="file" id="fileInput" multiple hidden
-       accept="image/png,image/jpeg,image/webp,image/avif,image/bmp,image/gif">
+       accept="image/png,image/jpeg,image/webp,image/avif,image/bmp,image/gif,video/mp4,video/webm,video/quicktime,video/ogg">
 
 <div class="app">
 
@@ -111,7 +111,7 @@
             <button class="btn primary" id="emptyChoose">Choose images</button>
             <span class="kbd-hint"><kbd>Ctrl</kbd><kbd>V</kbd> to paste</span>
           </div>
-          <p class="formats">JPEG · PNG · WebP · AVIF · BMP · GIF</p>
+          <p class="formats">JPEG · PNG · WebP · AVIF · BMP · GIF · MP4 · WebM · MOV</p>
         </div>
       </div>
 

@@ -398,6 +398,13 @@ private:
     if (extension == L"heic") return L"image/heic";
     if (extension == L"heif") return L"image/heif";
     if (extension == L"tif" || extension == L"tiff") return L"image/tiff";
+    // A video is stitched as one frame, but the page still hands the bytes to
+    // a <video> element, and that needs the real type: a blob URL carries no
+    // file extension to sniff.  .mov is almost always MP4/H.264 inside, and
+    // video/mp4 is the type Chromium's demuxer accepts for it.
+    if (extension == L"mp4" || extension == L"m4v" || extension == L"mov") return L"video/mp4";
+    if (extension == L"webm") return L"video/webm";
+    if (extension == L"ogv") return L"video/ogg";
     return L"application/octet-stream";
 }
 

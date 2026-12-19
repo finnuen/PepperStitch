@@ -86,6 +86,11 @@ editor.
 - **Uncrop.** **Uncrop** (or <kbd>U</kbd>) gives the whole picture back without
   moving the picture: the cropped part stays exactly where it was on the canvas,
   at the size it had, and the rest of the picture appears around it.
+- **Video as a frame.** Drop an MP4, WebM, MOV or OGV file and it joins the
+  library as one frame, picked at random from the middle of the clip, and then
+  stitches like any picture. It cannot be cropped — a video is one frame here,
+  and cropping video is a video editor's job. The codecs are the ones the
+  WebView2 runtime already has, so nothing extra is installed.
 - **Crop to a shape.** Type a ratio — `16:9`, `4:5`, `1:1`, or a single number
   such as `1.5` — into the field on the crop bar and the frame takes that shape;
   the × beside it frees the frame again. Any of `: / * - + '` works between the

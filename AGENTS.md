@@ -363,6 +363,33 @@ The preview canvas is capped at 1800 px decode and paints at
 painting functions on an offscreen canvas at 1:1, decoding full-resolution
 bitmaps one at a time and closing each before the next.
 
+## Video
+
+A video is a source like a picture, but only ever one frame of it. The codecs
+are in the WebView2 runtime, so nothing is bundled and the host carries no media
+code: `MimeForPath()` only has to name `video/mp4`, `video/webm` and `video/ogg`
+so the blob is typed, and `media-src 'self' blob:` in the CSP is what lets the
+hidden `<video>` load its blob URL (`default-src 'none'` blocks it silently
+otherwise).
+
+`captureVideoFrame()` loads the bytes into a hidden muted `<video>`, seeks to a
+random moment in the middle 90% of the clip (the ends are often a black leader
+or trailer), draws that frame to a canvas and returns it as a bitmap.
+`makeSource()` then treats it like any decoded picture, so the library, canvas,
+crop frame, history and export never learn that video exists.
+
+The frame is chosen once. `source.frameTime` records it and `source.frameBlob`
+keeps it as a full-resolution PNG, because a second seek can land on a
+different frame: `fullBitmap()` draws `frameBlob` for an export and never
+decodes the video again, so what is exported is what the preview shows. A
+duplicate reuses the same frame. The video bytes stay on the source as its
+original blob.
+
+A video source is never cropped: `startCrop()` refuses it and the Crop button
+is disabled with a tooltip saying so. Cropping video belongs to a video editor,
+not here. Moving, resizing, rotating, flipping, restacking and stitching are the
+same as for a picture.
+
 ## Undo and redo
 
 A step is a snapshot, not a command: `snapshotState()` copies the items, the

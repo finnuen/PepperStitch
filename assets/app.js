@@ -34,6 +34,9 @@ const MAX_SOURCE_PIXELS = 180000000;  // refuse absurd sources outright
 
 const SUPPORTED_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'jfif', 'webp', 'avif', 'bmp', 'gif']);
 const HEIC_EXTENSIONS = new Set(['heic', 'heif']);
+// A video is stitched as one frame, so it needs no player - only the decoders
+// that already live in the WebView2 runtime the app runs on.
+const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov', 'webm', 'ogv']);
 
 const MIME = {
   png: 'image/png',
@@ -357,6 +360,28 @@ function setBusyText(message) {
 //  Reading pictures
 // ---------------------------------------------------------------------------
 
+// The preview is capped so a huge picture cannot eat the memory the canvas
+// needs; the source keeps the full size as a number for the labels and the
+// export, which decodes again at full resolution.
+async function previewSize(bitmap) {
+  const width = bitmap.width;
+  const height = bitmap.height;
+  if (Math.max(width, height) <= PREVIEW_MAX_SIDE) return bitmap;
+
+  const scale = PREVIEW_MAX_SIDE / Math.max(width, height);
+  try {
+    const small = await createImageBitmap(bitmap, {
+      resizeWidth: Math.max(1, Math.round(width * scale)),
+      resizeHeight: Math.max(1, Math.round(height * scale)),
+      resizeQuality: 'high',
+    });
+    bitmap.close();
+    return small;
+  } catch {
+    return bitmap;   // keep the full-size bitmap if resizing is unavailable
+  }
+}
+
 async function decodePreview(blob) {
   let bitmap;
   try {
@@ -367,23 +392,7 @@ async function decodePreview(blob) {
 
   const width = bitmap.width;
   const height = bitmap.height;
-
-  if (Math.max(width, height) > PREVIEW_MAX_SIDE) {
-    const scale = PREVIEW_MAX_SIDE / Math.max(width, height);
-    try {
-      const small = await createImageBitmap(bitmap, {
-        resizeWidth: Math.max(1, Math.round(width * scale)),
-        resizeHeight: Math.max(1, Math.round(height * scale)),
-        resizeQuality: 'high',
-      });
-      bitmap.close();
-      bitmap = small;
-    } catch {
-      /* keep the full-size bitmap if resizing is unavailable */
-    }
-  }
-
-  return { bitmap, width, height };
+  return { bitmap: await previewSize(bitmap), width, height };
 }
 
 /* Full resolution, used only while exporting. */
@@ -393,6 +402,98 @@ async function decodeFull(blob) {
   } catch {
     return createImageBitmap(blob);
   }
+}
+
+// ---------------------------------------------------------------------------
+//  Video
+//
+//  A video is not played: it becomes one frame, which is then a picture like
+//  any other.  The decoder is the one already in the WebView2 runtime, so
+//  nothing is bundled and the host carries no media code.
+//
+//  The frame is picked once, when the video is added, and the source keeps it
+//  as a full-resolution PNG beside the video bytes: a duplicate reuses that
+//  frame, and an export draws it at full resolution without decoding the
+//  video again.  A second seek is not good enough - it can land on a
+//  different frame, and then the export is not what the preview shows.
+// ---------------------------------------------------------------------------
+
+function waitForVideo(video, event) {
+  return new Promise((resolve, reject) => {
+    video.addEventListener(event, () => resolve(), { once: true });
+    video.addEventListener('error', () => reject(new Error('the video could not be decoded')), { once: true });
+  });
+}
+
+function seekVideo(video, time) {
+  return new Promise((resolve) => {
+    video.addEventListener('seeked', () => resolve(), { once: true });
+    video.currentTime = time;
+  });
+}
+
+// One frame of `blob` at `at` seconds, or at a random moment when `at` is
+// null.  The bitmap has the video's own pixel size.
+async function captureVideoFrame(blob, at = null) {
+  const url = URL.createObjectURL(blob);
+  const video = document.createElement('video');
+  video.preload = 'auto';
+  video.muted = true;
+  video.playsInline = true;
+  video.src = url;
+
+  try {
+    await waitForVideo(video, 'loadeddata');
+
+    // Some WebM files report no duration until the browser has been made to
+    // seek past the end once; after that the real length is known.
+    if (!Number.isFinite(video.duration)) {
+      const known = waitForVideo(video, 'durationchange');
+      video.currentTime = 1e101;
+      await known;
+      await seekVideo(video, 0);
+    }
+
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    // A random moment from the middle of the clip, not either end: the first
+    // and last seconds are often a black leader or trailer.
+    const time = at === null ? duration * (0.05 + Math.random() * 0.9) : at;
+    if (duration > 0) await seekVideo(video, clamp(time, 0, duration - 0.001));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, video.videoWidth);
+    canvas.height = Math.max(1, video.videoHeight);
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    const bitmap = await createImageBitmap(canvas);
+    return { bitmap, width: canvas.width, height: canvas.height, time };
+  } finally {
+    URL.revokeObjectURL(url);
+    video.removeAttribute('src');
+    video.load();
+  }
+}
+
+// The rail and the panel show a source with an <img>, so a video source needs
+// an image URL for its frame.  The video itself stays on `source.blob`.
+function bitmapBlob(bitmap, type = 'image/png') {
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext('2d').drawImage(bitmap, 0, 0);
+  return new Promise((resolve) => canvas.toBlob(resolve, type));
+}
+
+async function frameUrl(bitmap) {
+  return URL.createObjectURL(await bitmapBlob(bitmap));
+}
+
+// The full-resolution picture of a source, for an export: a picture is
+// decoded from its bytes, a video from the frame that was captured when it
+// was added - never by seeking again, because a second seek can land on a
+// different frame and the export would not be what the preview shows.
+async function fullBitmap(source) {
+  if (!source.video) return decodeFull(source.blob);
+  return createImageBitmap(source.frameBlob);
 }
 
 // ---------------------------------------------------------------------------
@@ -416,19 +517,47 @@ function sourceById(id) {
 async function makeSource(entry) {
   const name = acceptedName(entry);
   const extension = extensionOf(name);
+  const blob = entry.blob;
+  const video = VIDEO_EXTENSIONS.has(extension) || String(entry.type || blob.type || '').startsWith('video/');
 
-  if (HEIC_EXTENSIONS.has(extension) || entry.type === 'image/heic' || entry.type === 'image/heif') {
+  if (!video && (HEIC_EXTENSIONS.has(extension) || entry.type === 'image/heic' || entry.type === 'image/heif')) {
     toast(`${name}: HEIC is not supported yet. Save it as JPEG or PNG first.`, 'error');
     return null;
   }
-  if (!SUPPORTED_EXTENSIONS.has(extension) && !String(entry.type || '').startsWith('image/')) {
+  if (!video && !SUPPORTED_EXTENSIONS.has(extension) && !String(entry.type || '').startsWith('image/')) {
     toast(`${name}: not an image PepperStitch can read.`, 'error');
     return null;
   }
 
   try {
-    const blob = entry.blob;
-    const { bitmap, width, height } = await decodePreview(blob);
+    let bitmap;
+    let width;
+    let height;
+    let frameTime = null;
+    let frameBlob = null;
+
+    if (video) {
+      // A video collapses to one frame here; everything after this point sees
+      // an ordinary picture.  A duplicate brings the frame it already has
+      // rather than seeking for it again.
+      const frame = entry.frameBlob
+        ? { bitmap: await createImageBitmap(entry.frameBlob), time: entry.frameTime }
+        : await captureVideoFrame(blob, typeof entry.frameTime === 'number' ? entry.frameTime : null);
+      try {
+        width = frame.bitmap.width;
+        height = frame.bitmap.height;
+        frameTime = frame.time;
+        // The full frame is kept as PNG so an export can draw exactly what the
+        // preview shows, at full resolution, without decoding the video again.
+        frameBlob = entry.frameBlob || await bitmapBlob(frame.bitmap);
+        bitmap = await previewSize(frame.bitmap);
+      } catch (error) {
+        frame.bitmap.close();
+        throw error;
+      }
+    } else {
+      ({ bitmap, width, height } = await decodePreview(blob));
+    }
 
     if (width * height > MAX_SOURCE_PIXELS) {
       bitmap.close();
@@ -441,13 +570,16 @@ async function makeSource(entry) {
       name,
       path: entry.path || '',
       blob,
-      url: URL.createObjectURL(blob),
+      url: video ? await frameUrl(bitmap) : URL.createObjectURL(blob),
       bitmap,
       width,
       height,
+      video,
+      frameTime,
+      frameBlob,
     };
   } catch {
-    toast(`${name}: this picture could not be decoded.`, 'error');
+    toast(`${name}: this ${video ? 'video' : 'picture'} could not be decoded.`, 'error');
     return null;
   }
 }
@@ -646,6 +778,9 @@ async function duplicateItem(id, point = null) {
     name: source.name,
     type: source.blob.type,
     path: source.path,
+    // A video copy shows the same frame as the original, not a new roll.
+    frameTime: source.frameTime,
+    frameBlob: source.frameBlob,
   });
   if (!copy) return;
   copy.copyOf = source.id;
@@ -1408,7 +1543,10 @@ function setCropRatio(text) {
 }
 
 function startCrop(item = selectedItem()) {
-  if (!item || !sourceById(item.sourceId)) return;
+  const source = item ? sourceById(item.sourceId) : null;
+  // A video is one frame and is left whole: cropping video belongs to a video
+  // editor, so this app refuses it rather than cropping a single frame.
+  if (!item || !source || source.video) return;
   state.selectedItemId = item.id;
   // The frame starts around the whole picture, so a second crop narrows what
   // is already kept rather than starting from the untouched source.  The ratio
@@ -2527,7 +2665,13 @@ function updateSelectionPanel() {
   // The crop bar answers to the frame, not to the selection, so it is settled
   // before the early return below.
   els.cropBar.hidden = !cropping;
-  els.cropButton.disabled = cropping;
+  // A video is stitched as one frame and is never cropped, so the button says
+  // so instead of opening a frame that would be refused.
+  const video = !!source && !!source.video;
+  els.cropButton.disabled = cropping || video;
+  els.cropButton.title = video
+    ? 'A video is stitched as one frame and cannot be cropped'
+    : 'Choose the part of the picture to keep (C)';
   // Uncrop only means something once a picture has a crop to give back, and the
   // frame is modal, so it waits while one is up.
   els.uncropButton.disabled = cropping || !item || !item.crop;
@@ -3596,7 +3740,7 @@ async function exportImage() {
       setBusyText(`Rendering image ${index + 1} of ${layout.cells.length}…`);
 
       if (!cell.source) continue;
-      const bitmap = await decodeFull(cell.source.blob);
+      const bitmap = await fullBitmap(cell.source);
       try {
         paintPicture(ctx, cell, bitmap);
       } finally {
