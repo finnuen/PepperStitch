@@ -1005,18 +1005,22 @@ async function exportWebmFast(layout) {
 }
 
 // A decoded frame as the preview would show it.  The cell was sized from what
-// <video> displayed - after the track's rotation and its pixel aspect ratio -
-// while a VideoFrame is the stored picture: coded size, no rotation.  When they
-// differ, the frame goes through a canvas of the displayed size, turned the way
-// the track's matrix says, so the export matches the preview instead of being
-// cropped by the difference.
+// <video> displayed - after whatever turning and pixel aspect ratio it applied -
+// while a VideoFrame is the stored picture: coded size, no rotation.  So the
+// export follows the preview rather than the raw matrix: when the shown size
+// has the other orientation than the frame, the preview was turned, and the
+// track's matrix says which way.  Either way the frame is stretched to the
+// shown size, which is what corrects a non-square pixel aspect.
 function uprightFrame(clip, frame) {
   const width = clip.cell.source.width;
   const height = clip.cell.source.height;
-  const rotation = clip.track.rotation || 0;
-  if (rotation === 0 && frame.displayWidth === width && frame.displayHeight === height) {
-    return frame;
-  }
+  const frameWidth = frame.displayWidth;
+  const frameHeight = frame.displayHeight;
+
+  const turned = (width > height) !== (frameWidth > frameHeight);
+  const rotation = turned ? ((clip.track.rotation || 90) === 270 ? 270 : 90) : 0;
+
+  if (!rotation && frameWidth === width && frameHeight === height) return frame;
 
   if (!clip.canvas) clip.canvas = document.createElement('canvas');
   const canvas = clip.canvas;
@@ -1035,10 +1039,9 @@ function uprightFrame(clip, frame) {
     ctx.translate(0, height);
     ctx.rotate(-Math.PI / 2);
   }
-  // Stretched to the displayed size, which is what corrects a non-square
-  // pixel aspect; when turned, the frame's width lands on the canvas height.
-  const turned = rotation === 90 || rotation === 270;
-  ctx.drawImage(frame, 0, 0, turned ? height : width, turned ? width : height);
+  // When turned, the frame's width lands on the canvas height.
+  const turned90 = rotation === 90 || rotation === 270;
+  ctx.drawImage(frame, 0, 0, turned90 ? height : width, turned90 ? width : height);
   ctx.restore();
   return canvas;
 }

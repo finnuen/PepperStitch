@@ -27,7 +27,7 @@ Without `--webview2`, CMake downloads the WebView2 SDK from NuGet at configure
 time. An already unpacked SDK avoids the download; on this machine there is one
 at `..\JustViewMD\build\_deps\webview2\extracted\build\native`.
 
-The version lives in one place: `project(PepperStitch VERSION 1.14 ...)` in
+The version lives in one place: `project(PepperStitch VERSION <version> ...)` in
 `CMakeLists.txt`, in two digits. CMake generates `version_generated.h` and the
 app.rc version block from it (padding the patch to 0, so the resource still
 carries four numbers), and names the executable after it.
@@ -601,7 +601,8 @@ powershell -ExecutionPolicy Bypass -File tools\dev-server.ps1 -Root .\assets -Po
 `window.PepperStitch` exposes `state`, `computeLayout`, `arrange`,
 `resizeItems`, `render`, `scheduleRender`, `addEntries`, `addFiles`,
 `placeSources`, `removeItem`, `removeSource`, `selectItem`, `exportImage`,
-`scaleItemAboutCentre`, `startCrop`, `applyCrop`, `cancelCrop`, `pictureRect`,
+`scaleItemAboutCentre`, `startCrop`, `applyCrop`, `uncropItem`, `cancelCrop`,
+`pictureRect`,
 `canvasToSource`, `undo`, `redo`, `commitHistory`, `undoSteps` and `cropRect()`
 for poking at the app from the console. `cropRect()` also reports `ratio`, which
 is what the ratio field parsed.
