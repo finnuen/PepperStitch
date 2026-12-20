@@ -92,6 +92,42 @@ function demuxMp4(bytes) {
     const timescale = wide ? byteU32(bytes, mdhd.start + 20) : byteU32(bytes, mdhd.start + 12);
     const trackDuration = wide ? byteU64(bytes, mdhd.start + 24) : byteU32(bytes, mdhd.start + 16);
 
+    // The track header says how the picture is meant to be turned and where
+    // the presentation starts.  <video> applies both; a raw decoder does not.
+    let rotation = 0;
+    const tkhd = mp4Child(bytes, trak, 'tkhd');
+    if (tkhd) {
+      const matrix = tkhd.start + (bytes[tkhd.start] === 1 ? 52 : 40);
+      const fixed = (at) => {
+        const raw = byteU32(bytes, at);
+        return (raw > 0x7fffffff ? raw - 4294967296 : raw) / 65536;
+      };
+      const a = fixed(matrix);
+      const b = fixed(matrix + 4);
+      const angle = Math.round((Math.atan2(b, a) * 180) / Math.PI);
+      rotation = ((angle % 360) + 360) % 360;
+      if (rotation % 90 !== 0) rotation = 0;   // a skew is not a rotation
+    }
+
+    // An edit list trims the presentation: the first entry with a real media
+    // time says where the picture actually starts.
+    let editOffset = 0;
+    const edts = mp4Child(bytes, trak, 'edts');
+    const elst = edts ? mp4Child(bytes, edts, 'elst') : null;
+    if (elst) {
+      const version = bytes[elst.start];
+      const count = byteU32(bytes, elst.start + 4);
+      const step = version === 1 ? 20 : 12;
+      for (let i = 0; i < count; i++) {
+        const at = elst.start + 8 + i * step;
+        const mediaTime = version === 1 ? byteU64(bytes, at + 8) : byteU32(bytes, at + 4);
+        if (mediaTime > 0 && mediaTime < 0x7fffffffffff) {
+          editOffset = mediaTime;
+          break;
+        }
+      }
+    }
+
     const minf = mp4Child(bytes, mdia, 'minf');
     const stbl = mp4Child(bytes, minf, 'stbl');
     const stsd = mp4Child(bytes, stbl, 'stsd');
@@ -206,7 +242,7 @@ function demuxMp4(bytes) {
         const delta = (decodeTimes[index + 1] ?? decodeTimes[index] + tailDelta) - decodeTimes[index];
         samples.push({
           data: bytes.subarray(offset, offset + sizes[index]),
-          timestamp: Math.round(((decodeTimes[index] + (compositionOffsets[index] || 0)) * 1e6) / timescale),
+          timestamp: Math.round(((decodeTimes[index] + (compositionOffsets[index] || 0) - editOffset) * 1e6) / timescale),
           duration: Math.round((delta * 1e6) / timescale),
           key: sync.size ? sync.has(index + 1) : true,
         });
@@ -214,11 +250,20 @@ function demuxMp4(bytes) {
       }
     }
 
+    // An edit that trims more than the start would leave has to keep its
+    // frames in order and on the timeline, so the whole track is shifted up
+    // until the first frame sits at zero.
+    if (samples.length) {
+      const first = Math.min(...samples.map((sample) => sample.timestamp));
+      if (first < 0) for (const sample of samples) sample.timestamp -= first;
+    }
+
     return {
       codec,
       description,
       width,
       height,
+      rotation,
       duration: timescale ? trackDuration / timescale : 0,
       samples,
     };
@@ -301,20 +346,66 @@ function ebmlString(bytes, element) {
   return new TextDecoder().decode(bytes.subarray(element.start, element.end)).replace(/\0+$/, '');
 }
 
-function readSimpleBlock(bytes, block, keyOverride) {
+// A block's frames: lacing packs several into one block, so this answers a
+// list.  `keyOverride` is set for BlockGroup blocks, whose keyframe flag lives
+// in the group rather than in the block.
+function readBlockFrames(bytes, block, keyOverride) {
   const track = ebmlVint(bytes, block.start, block.end);
   if (!track) return null;
   const at = block.start + track.length;
   if (at + 3 > block.end) return null;
   const raw = (bytes[at] << 8) | bytes[at + 1];
   const flags = bytes[at + 2];
-  if ((flags >> 1) & 0x03) return null;   // lacing: not met on a video block
-  return {
-    track: track.value,
-    relative: raw > 0x7fff ? raw - 0x10000 : raw,
-    key: keyOverride ?? (flags & 0x80) !== 0,
-    data: bytes.subarray(at + 3, block.end),
-  };
+  const key = keyOverride ?? (flags & 0x80) !== 0;
+  const relative = raw > 0x7fff ? raw - 0x10000 : raw;
+  const lacing = (flags >> 1) & 0x03;
+  let cursor = at + 3;
+  const frames = [];
+
+  if (lacing === 0) {
+    frames.push(bytes.subarray(cursor, block.end));
+  } else {
+    if (cursor >= block.end) return null;
+    const count = bytes[cursor] + 1;
+    cursor += 1;
+    const sizes = [];
+
+    if (lacing === 2) {                       // fixed: every frame the same
+      const each = Math.floor((block.end - cursor) / count);
+      for (let i = 0; i < count; i++) sizes.push(each);
+    } else if (lacing === 1) {                // Xiph: 255 continues a size
+      for (let i = 0; i < count - 1; i++) {
+        let size = 0;
+        for (;;) {
+          if (cursor >= block.end) return null;
+          const value = bytes[cursor];
+          cursor += 1;
+          size += value;
+          if (value !== 255) break;
+        }
+        sizes.push(size);
+      }
+    } else {                                 // EBML: the first size, then signed deltas
+      for (let i = 0; i < count - 1; i++) {
+        const size = ebmlVint(bytes, cursor, block.end);
+        if (!size) return null;
+        cursor += size.length;
+        if (i === 0) {
+          sizes.push(size.value);
+        } else {
+          const bias = 2 ** (7 * size.length - 1) - 1;
+          sizes.push(sizes[i - 1] + size.value - bias);
+        }
+      }
+    }
+    if (lacing !== 2) sizes.push(block.end - cursor - sizes.reduce((sum, size) => sum + size, 0));
+    for (const size of sizes) {
+      frames.push(bytes.subarray(cursor, cursor + size));
+      cursor += size;
+    }
+  }
+
+  return { track: track.value, relative, key, frames };
 }
 
 function demuxWebm(bytes) {
@@ -339,12 +430,13 @@ function demuxWebm(bytes) {
     } else if (element.id === EBML_TRACKS) {
       for (const entry of ebmlChildren(bytes, element.start, element.end)) {
         if (entry.id !== EBML_TRACK_ENTRY) continue;
-        const track = { number: 0, type: 0, codec: '', private: null, width: 0, height: 0 };
+        const track = { number: 0, type: 0, codec: '', private: null, width: 0, height: 0, defaultDuration: 0 };
         for (const field of ebmlChildren(bytes, entry.start, entry.end)) {
           if (field.id === EBML_TRACK_NUMBER) track.number = ebmlUint(bytes, field);
           else if (field.id === EBML_TRACK_TYPE) track.type = ebmlUint(bytes, field);
           else if (field.id === EBML_CODEC_ID) track.codec = ebmlString(bytes, field);
           else if (field.id === EBML_CODEC_PRIVATE) track.private = bytes.subarray(field.start, field.end);
+          else if (field.id === 0x23e383) track.defaultDuration = ebmlUint(bytes, field);   // ns
           else if (field.id === EBML_VIDEO) {
             for (const v of ebmlChildren(bytes, field.start, field.end)) {
               if (v.id === EBML_PIXEL_WIDTH) track.width = ebmlUint(bytes, v);
@@ -370,8 +462,11 @@ function demuxWebm(bytes) {
         }
         if (child.id === EBML_CLUSTER_TIME) clusterTime = ebmlUint(bytes, child);
         else if (child.id === EBML_SIMPLE_BLOCK) {
-          const block = readSimpleBlock(bytes, child);
-          if (block) blocks.push({ ...block, time: (clusterTime + block.relative) * timestampScale / 1000 });
+          const block = readBlockFrames(bytes, child);
+          if (block) {
+            const base = (clusterTime + block.relative) * timestampScale / 1000;
+            block.frames.forEach((data, i) => blocks.push({ track: block.track, time: base, index: i, key: block.key, data }));
+          }
         } else if (child.id === 0xa0) {
           // A BlockGroup carries the same block, but the keyframe flag lives in
           // the group instead: a block with no ReferenceBlock is a keyframe.
@@ -384,8 +479,11 @@ function demuxWebm(bytes) {
             if (part.id === 0xfb) referenced = true;
           }
           if (blockElement) {
-            const block = readSimpleBlock(bytes, blockElement, !referenced);
-            if (block) blocks.push({ ...block, time: (clusterTime + block.relative) * timestampScale / 1000 });
+            const block = readBlockFrames(bytes, blockElement, !referenced);
+            if (block) {
+              const base = (clusterTime + block.relative) * timestampScale / 1000;
+              block.frames.forEach((data, i) => blocks.push({ track: block.track, time: base, index: i, key: block.key, data }));
+            }
           }
         }
         inner = child.next;
@@ -407,14 +505,21 @@ function demuxWebm(bytes) {
   const known = codecs[track.codec];
   if (!known) throw new Error(`the video codec ${track.codec} is not supported`);
 
+  // Frames inside one laced block share its time, so they are spread by the
+  // track's default frame duration; a block without one keeps the time.
+  const frameDuration = Math.round(track.defaultDuration / 1000);
   const samples = blocks
     .filter((block) => block.track === track.number)
-    .map((block, index, list) => ({
-      data: block.data,
-      timestamp: Math.round(block.time),
-      duration: index + 1 < list.length ? Math.round(list[index + 1].time - block.time) : 0,
-      key: block.key,
-    }));
+    .map((block, index, list) => {
+      const next = list[index + 1];
+      const later = next && next.time > block.time ? next.time - block.time : frameDuration;
+      return {
+        data: block.data,
+        timestamp: Math.round(block.time + block.index * frameDuration),
+        duration: Math.round(later),
+        key: block.key,
+      };
+    });
 
   const last = samples.length ? samples[samples.length - 1] : null;
   return {
@@ -595,10 +700,27 @@ function createWebmMuxer(width, height) {
         )),
       ]));
 
+      // A Cues index lets a player seek without scanning: each cluster's
+      // position is counted from the first byte of the Segment's data.
+      const tracksElement = ebmlElement(EBML_TRACKS, trackEntries);
+      let position = info.length + tracksElement.length;
+      const cuePoints = [];
+      clusters.forEach((item, index) => {
+        cuePoints.push(ebmlElement(0xbb, [
+          ebmlUintElement(0xb3, item.time),          // CueTime
+          ebmlElement(0xb7, [                       // CueTrackPositions
+            ebmlUintElement(0xf7, 1),                // CueTrack
+            ebmlUintElement(0xf1, position),         // CueClusterPosition
+          ]),
+        ]));
+        position += clusterElements[index].length;
+      });
+
       const segment = ebmlElement(EBML_SEGMENT, [
         info,
-        ebmlElement(EBML_TRACKS, trackEntries),
+        tracksElement,
         ...clusterElements,
+        ebmlElement(0x1c53bb6b, cuePoints),
       ]);
 
       return new Blob([header, segment], { type: 'video/webm' });
@@ -726,10 +848,12 @@ async function exportWebmFast(layout) {
   if (!support || !support.supported) return false;
 
   // Every video cell has to be demuxable and decodable before any of this
-  // starts; otherwise the caller falls back to recording.
-  const clips = [];
+  // starts; otherwise the caller falls back to recording.  One demux per
+  // source, however many cells show it: the bytes are read once and every
+  // decoder shares the samples.
+  const tracks = new Map();
   for (const cell of layout.cells) {
-    if (!cell.source || !cell.source.video) continue;
+    if (!cell.source || !cell.source.video || tracks.has(cell.source.id)) continue;
     const bytes = new Uint8Array(await cell.source.blob.arrayBuffer());
     let track;
     try {
@@ -742,7 +866,13 @@ async function exportWebmFast(layout) {
       description: track.description || undefined,
     }).catch(() => null);
     if (!decodeSupport || !decodeSupport.supported) return false;
-    clips.push({ cell, track });
+    tracks.set(cell.source.id, track);
+  }
+
+  const clips = [];
+  for (const cell of layout.cells) {
+    if (!cell.source || !cell.source.video) continue;
+    clips.push({ cell, track: tracks.get(cell.source.id) });
   }
   if (!clips.length) return false;
 
@@ -796,7 +926,7 @@ async function exportWebmFast(layout) {
       for (const clip of clips) {
         await decodeUpTo(clip.state, clip.track, time);
         const frame = frameAtTime(clip.state, time);
-        if (frame) drawables.set(clip.cell.item.id, frame);
+        if (frame) drawables.set(clip.cell.item.id, uprightFrame(clip, frame));
       }
       let stillIndex = 0;
       for (const cell of layout.cells) {
@@ -833,18 +963,27 @@ async function exportWebmFast(layout) {
     if (state.keepAudio && audioFrames > 0) {
       const offline = new OfflineAudioContext(2, audioFrames, sampleRate);
       let anySound = false;
+      // Decoded once per source, like the track itself.
+      const sounds = new Map();
       for (const clip of clips) {
-        try {
-          const bytes = await clip.cell.source.blob.arrayBuffer();
-          const buffer = await withTimeout(offline.decodeAudioData(bytes), 30000, 'the sound could not be read');
-          const node = offline.createBufferSource();
-          node.buffer = buffer;
-          node.connect(offline.destination);
-          node.start(0);
-          anySound = true;
-        } catch {
-          /* a clip without sound */
+        const id = clip.cell.source.id;
+        if (!sounds.has(id)) {
+          let buffer = null;
+          try {
+            const bytes = await clip.cell.source.blob.arrayBuffer();
+            buffer = await withTimeout(offline.decodeAudioData(bytes), 30000, 'the sound could not be read');
+          } catch {
+            /* a clip without sound */
+          }
+          sounds.set(id, buffer);
         }
+        const buffer = sounds.get(id);
+        if (!buffer) continue;
+        const node = offline.createBufferSource();
+        node.buffer = buffer;
+        node.connect(offline.destination);
+        node.start(0);
+        anySound = true;
       }
       if (anySound) {
         setBusyText('Encoding the sound...');
@@ -863,6 +1002,45 @@ async function exportWebmFast(layout) {
     setBusy(false);
     updateExportState(layout);
   }
+}
+
+// A decoded frame as the preview would show it.  The cell was sized from what
+// <video> displayed - after the track's rotation and its pixel aspect ratio -
+// while a VideoFrame is the stored picture: coded size, no rotation.  When they
+// differ, the frame goes through a canvas of the displayed size, turned the way
+// the track's matrix says, so the export matches the preview instead of being
+// cropped by the difference.
+function uprightFrame(clip, frame) {
+  const width = clip.cell.source.width;
+  const height = clip.cell.source.height;
+  const rotation = clip.track.rotation || 0;
+  if (rotation === 0 && frame.displayWidth === width && frame.displayHeight === height) {
+    return frame;
+  }
+
+  if (!clip.canvas) clip.canvas = document.createElement('canvas');
+  const canvas = clip.canvas;
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.clearRect(0, 0, width, height);
+  if (rotation === 90) {
+    ctx.translate(width, 0);
+    ctx.rotate(Math.PI / 2);
+  } else if (rotation === 180) {
+    ctx.translate(width, height);
+    ctx.rotate(Math.PI);
+  } else if (rotation === 270) {
+    ctx.translate(0, height);
+    ctx.rotate(-Math.PI / 2);
+  }
+  // Stretched to the displayed size, which is what corrects a non-square
+  // pixel aspect; when turned, the frame's width lands on the canvas height.
+  const turned = rotation === 90 || rotation === 270;
+  ctx.drawImage(frame, 0, 0, turned ? height : width, turned ? width : height);
+  ctx.restore();
+  return canvas;
 }
 
 // The same painting as the still export, with live frames instead of bitmaps.

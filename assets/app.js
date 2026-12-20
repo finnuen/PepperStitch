@@ -453,18 +453,30 @@ async function decodeFull(blob) {
 //  different frame, and then the export is not what the preview shows.
 // ---------------------------------------------------------------------------
 
-function waitForVideo(video, event) {
+// A media event with the clock on it: a file that never loads or seeks must
+// not leave the interface waiting for ever.
+function mediaEvent(element, event, ms, message) {
   return new Promise((resolve, reject) => {
-    video.addEventListener(event, () => resolve(), { once: true });
-    video.addEventListener('error', () => reject(new Error('the video could not be decoded')), { once: true });
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    element.addEventListener(event, () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+    element.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('the video could not be decoded'));
+    }, { once: true });
   });
 }
 
+function waitForVideo(video, event) {
+  return mediaEvent(video, event, 20000, 'the video did not load');
+}
+
 function seekVideo(video, time) {
-  return new Promise((resolve) => {
-    video.addEventListener('seeked', () => resolve(), { once: true });
-    video.currentTime = time;
-  });
+  const done = mediaEvent(video, 'seeked', 20000, 'the video did not seek');
+  video.currentTime = time;
+  return done;
 }
 
 // One frame of `blob` at `at` seconds, or at a random moment when `at` is
@@ -3371,12 +3383,12 @@ function updateDependentLabels() {
 // The two choices a video export has, shown when a video format is picked and
 // kept in the settings like every other option.
 function openVideoOptions() {
-  els.videoOptions.hidden = false;
+  if (!els.videoOptions.open) els.videoOptions.showModal();
   els.videoOptionsDone.focus();
 }
 
 function closeVideoOptions() {
-  els.videoOptions.hidden = true;
+  if (els.videoOptions.open) els.videoOptions.close();
 }
 
 function bindControls() {
@@ -3572,7 +3584,7 @@ function bindControls() {
 
     // The video options stand in front of the page: Escape closes them and
     // nothing else reaches the canvas while they are up.
-    if (!els.videoOptions.hidden) {
+    if (els.videoOptions.open) {
       if (event.key === 'Escape') {
         event.preventDefault();
         closeVideoOptions();
@@ -3903,29 +3915,26 @@ function openVideoPlayer(blob, context, destination) {
   video.playsInline = true;
   video.src = url;
 
-  return new Promise((resolve, reject) => {
-    video.addEventListener('loadeddata', () => {
-      // drawFitted measures the picture with .width/.height, which on a video
-      // element are the attributes rather than the decoded size.
-      video.width = video.videoWidth;
-      video.height = video.videoHeight;
-      if (context && destination) {
-        try {
-          // Routed to the recording only: the graph has no speaker output, so
-          // an export stays quiet while it captures the sound.
-          context.createMediaElementSource(video).connect(destination);
-        } catch {
-          video.muted = true;
-        }
-      } else {
+  return mediaEvent(video, 'loadeddata', 20000, 'a video did not load').then(() => {
+    // drawFitted measures the picture with .width/.height, which on a video
+    // element are the attributes rather than the decoded size.
+    video.width = video.videoWidth;
+    video.height = video.videoHeight;
+    if (context && destination) {
+      try {
+        // Routed to the recording only: the graph has no speaker output, so
+        // an export stays quiet while it captures the sound.
+        context.createMediaElementSource(video).connect(destination);
+      } catch {
         video.muted = true;
       }
-      resolve({ video, url });
-    }, { once: true });
-    video.addEventListener('error', () => {
-      URL.revokeObjectURL(url);
-      reject(new Error('a video could not be played'));
-    }, { once: true });
+    } else {
+      video.muted = true;
+    }
+    return { video, url };
+  }).catch((error) => {
+    URL.revokeObjectURL(url);
+    throw error;
   });
 }
 
@@ -3979,6 +3988,8 @@ async function exportVideo(layout) {
   const players = [];
   const bitmaps = [];
   let audio = null;
+  let stream = null;
+  let recorder = null;
 
   try {
     const canvas = document.createElement('canvas');
@@ -4018,12 +4029,12 @@ async function exportVideo(layout) {
 
     if (audio) await audio.resume().catch(() => {});
 
-    const stream = canvas.captureStream(30);
+    stream = canvas.captureStream(30);
     if (destination) {
       for (const track of destination.stream.getAudioTracks()) stream.addTrack(track);
     }
 
-    const recorder = new MediaRecorder(stream, {
+    recorder = new MediaRecorder(stream, {
       mimeType: mime,
       videoBitsPerSecond: videoBitrate(layout),
     });
@@ -4113,6 +4124,9 @@ async function exportVideo(layout) {
       URL.revokeObjectURL(player.url);
     }
     for (const bitmap of bitmaps) bitmap.close();
+    // A failed export must not leave the recorder capturing the canvas.
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    if (stream) for (const track of stream.getTracks()) track.stop();
     if (audio) audio.close().catch(() => {});
     setBusy(false);
     updateExportState(layout);

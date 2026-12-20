@@ -1140,18 +1140,18 @@ kbd {
 }
 .busy-card p { margin: 0; color: var(--text-dim); }
 
-/* The video export options: a small card in front of the page, opened when a
-   video format is chosen. */
+/* The video export options: a small card in a modal dialog, opened when a
+   video format is chosen.  <dialog> gives the focus trap and Escape for free. */
 .modal {
-  position: fixed;
-  inset: 0;
-  z-index: 45;
-  display: grid;
-  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.modal::backdrop {
   background: color-mix(in srgb, var(--bg) 62%, transparent);
   backdrop-filter: blur(3px);
 }
-.modal[hidden] { display: none; }
 
 .modal-card {
   display: flex;

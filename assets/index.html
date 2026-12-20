@@ -334,8 +334,8 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
-  <div class="modal" id="videoOptions" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="videoOptionsTitle">
+  <dialog class="modal" id="videoOptions" aria-labelledby="videoOptionsTitle">
+    <div class="modal-card">
       <h2 class="modal-title" id="videoOptionsTitle">Video export</h2>
       <label class="check-row">
         <input type="checkbox" id="keepAudio" data-key="keepAudio">
@@ -349,7 +349,7 @@
         <button class="btn primary" id="videoOptionsDone">Done</button>
       </div>
     </div>
-  </div>
+  </dialog>
 
 <script src="app.js"></script>
 <script src="video.js"></script>

@@ -430,6 +430,13 @@ Every await in the fast path that depends on the media pipeline is bounded by
 answering fails with a named error instead of leaving the export waiting for
 ever.
 
+The demuxers do the small things a real file needs: `demuxMp4()` applies the
+track header's rotation and subtracts the edit list's offset, `demuxWebm()`
+reads both `SimpleBlock` and `BlockGroup`, laced or not, and `uprightFrame()`
+draws each decoded frame at the size `<video>` displayed - which is what
+corrects a non-square pixel aspect - turned by the rotation the track asked
+for. The muxer writes a `Cues` index, so the output can be seeked.
+
 ## Undo and redo
 
 A step is a snapshot, not a command: `snapshotState()` copies the items, the
