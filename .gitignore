@@ -4,3 +4,4 @@ dist/
 *.nupkg
 .vs/
 docs/screenshot-*.png
+RELEASENOTE.md
